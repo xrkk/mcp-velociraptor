@@ -82,7 +82,7 @@ def _object(value, keys, code):
         raise Error(code)
 
 
-def _decode(raw: bytes, maximum: int):
+def _decode(raw: bytes, maximum: int, *, max_nodes: int = 10000):
     if len(raw) > maximum:
         raise Error("state_budget_exceeded")
     def pairs(items):
@@ -95,7 +95,7 @@ def _decode(raw: bytes, maximum: int):
     try:
         value = json.loads(raw.decode("utf-8"), object_pairs_hook=pairs,
                            parse_constant=lambda _: (_ for _ in ()).throw(Error("invalid_state")))
-        _validate_json(value, max_bytes=maximum)
+        _validate_json(value, max_bytes=maximum, max_nodes=max_nodes)
         if canonical_json(value) != raw:
             raise Error("invalid_state")
         return value
@@ -250,6 +250,11 @@ class HostJournal:
         self.lock_path = self.root / ".host-writer.lock"
         self.limit = document["budget"]["max_metadata_bytes"] + 2 * MAX_SPEC_BYTES
         self.evidence_limit = document["budget"]["max_metadata_bytes"]
+        # Per-file manifests need more nodes than the small control state.
+        # Keep byte/depth limits intact and bound nodes by the declared file
+        # budget (including directory/identity fields) and metadata bytes.
+        self.evidence_nodes = max(10000, min(self.evidence_limit,
+            document["budget"]["max_files"] * 32 + 1024))
         self.max_evidence_files = min(document["budget"]["max_files"] + 32, self.evidence_limit)
         self.binding = {"intent_digest": request.intent_digest,
                         "spec_path": str(request.spec_path), "work_root": str(request.work_root),
@@ -493,7 +498,7 @@ class HostJournal:
     def write_evidence(self, name: str, value) -> dict:
         self._require_writer(task=True)
         path = self._evidence_path(name)
-        _validate_json(value, max_bytes=self.evidence_limit)
+        _validate_json(value, max_bytes=self.evidence_limit, max_nodes=self.evidence_nodes)
         raw = canonical_json(value)
         if len(raw) > self.evidence_limit:
             raise Error("state_budget_exceeded")
@@ -573,4 +578,4 @@ class HostJournal:
         raw, info = _read_file(path, self.evidence_limit, "evidence_file")
         if self._evidence_ref(ref["name"], raw, info) != ref:
             raise Error("evidence_changed")
-        return copy.deepcopy(_decode(raw, self.evidence_limit))
+        return copy.deepcopy(_decode(raw, self.evidence_limit, max_nodes=self.evidence_nodes))

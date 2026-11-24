@@ -65,6 +65,24 @@ class HostJournalTests(unittest.TestCase):
         self.assertEqual(caught.exception.code, code)
         self.assertNotIn(str(self.root), str(caught.exception))
 
+    def test_large_manifest_within_file_and_byte_budgets_roundtrips(self):
+        # A real 158-case Windows return has thousands of small evidence files.
+        # Its manifest fits the advertised byte/file budgets but exceeds the
+        # generic state's 10,000-node ceiling.
+        self.document['budget'].update(max_files=2000, max_metadata_bytes=2000000)
+        journal = self.journal()
+        manifest = {'schema': 'velo.transfer.manifest.v1', 'evidence_refs': ['benign'],
+                    'entries': [{'path': f'case-{i}/evidence.json', 'type': 'file',
+                                 'identity': {'device': 1, 'inode': i + 1, 'mtime_ns': 1},
+                                 'size': 1, 'sha256': 'a' * 64} for i in range(1500)]}
+        with journal.writer():
+            journal.create(time.monotonic() + 30, self.initial())
+            ref = journal.write_evidence('manifest', manifest)
+            self.assertEqual(journal.read_evidence(ref), manifest)
+            oversized = {'data': 'x' * 2000000}
+            self.assert_code('state_budget_exceeded',
+                             lambda: journal.write_evidence('oversized', oversized))
+
     def test_create_cas_resume_binding_and_deadline(self):
         journal = self.journal()
         self.assertFalse(journal.root.exists())
