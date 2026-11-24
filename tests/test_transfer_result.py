@@ -55,6 +55,18 @@ class ResultTests(unittest.TestCase):
             self.assertEqual(code, caught.exception.code)
         self.assertEqual(str(caught.exception), caught.exception.code)
 
+    def test_large_result_within_declared_file_and_byte_budgets_roundtrips(self):
+        original = result('pull')
+        original['files'] = [{'source': f'E:\\Export\\file-{i}.json',
+                              'relative_path': f'file-{i}.json',
+                              'destination': f'/evidence/incoming/batch/file-{i}.json',
+                              'size': 1, 'sha256': 'e' * 64} for i in range(1800)]
+        limits = {'max_files': 2000, 'max_metadata_bytes': 2000000}
+        encoded = encode_result(original, **limits)
+        self.assertEqual(decode_result(encoded, **limits), original)
+        with self.assertRaisesRegex(Error, 'result_budget_exceeded'):
+            encode_result(original, max_files=2000, max_metadata_bytes=100000)
+
     def test_complete_push_pull_canonical_roundtrip_copy_and_summary(self):
         for direction in ("push", "pull"):
             with self.subTest(direction=direction):

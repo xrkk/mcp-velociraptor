@@ -105,7 +105,8 @@ def validate_result(document: object, *, max_files: int, max_metadata_bytes: int
     """Validate declared facts only; return an independent JSON value."""
     _budget(max_files, max_metadata_bytes)
     try:
-        _validate_json(document, max_bytes=max_metadata_bytes)
+        _validate_json(document, max_bytes=max_metadata_bytes,
+                       max_nodes=max(10000, min(max_metadata_bytes, max_files * 32 + 1024)))
         encoded = canonical_json(document)
     except Error as exc:
         raise Error("result_budget_exceeded" if exc.code == "state_budget_exceeded"
