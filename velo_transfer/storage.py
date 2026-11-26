@@ -300,7 +300,26 @@ class TaskStore:
     def _read(self, path: Path) -> dict:
         self._check()
         safe_chain(path, self.root)
-        self._private(path, "state")
+        try:
+            self._private(path, "state")
+        except Error as exc:
+            # A writer atomically replaces state.json. Windows can notice the
+            # leaf inode change during its ACL check, before the checks below.
+            # Normalize only that exact fingerprint case to the existing bounded
+            # retry signal. The next read must revalidate the full chain, DACL,
+            # envelope and binding; ancestors and other changes stay fatal.
+            context = exc.context
+            if (exc.code == "windows_acl_path_changed" and
+                    set(context) == {"path", "requested_path", "acl_kind",
+                                     "before_inode", "after_inode"} and
+                    context["path"] == str(path) == context["requested_path"] and
+                    context["acl_kind"] == "state" and
+                    type(context["before_inode"]) is int and
+                    type(context["after_inode"]) is int and
+                    context["before_inode"] > 0 and context["after_inode"] > 0 and
+                    context["before_inode"] != context["after_inode"]):
+                raise Error("state_changed", **context) from exc
+            raise
         before = _no_link(path)
         if not stat.S_ISREG(before.st_mode):
             raise Error("invalid_state")
