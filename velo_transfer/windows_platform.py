@@ -520,8 +520,17 @@ class WindowsAclVerifier:
             before.append(fingerprint)
             snapshots.append(snapshot)
         for item, fingerprint, snapshot in zip(chain, before, snapshots):
-            if _fingerprint(item) != fingerprint:
-                raise Error("windows_acl_path_changed")
+            after_fingerprint = _fingerprint(item)
+            if after_fingerprint != fingerprint:
+                fields = ("device", "inode", "mode", "attributes")
+                context = {"path": str(item), "requested_path": raw,
+                           "acl_kind": kind}
+                for field, before_value, after_value in zip(fields, fingerprint,
+                                                            after_fingerprint):
+                    if before_value != after_value:
+                        context["before_" + field] = before_value
+                        context["after_" + field] = after_value
+                raise Error("windows_acl_path_changed", **context)
             after = self._reader(item)
             if after != snapshot:
                 raise Error("windows_acl_changed")
