@@ -186,7 +186,26 @@ class TransferCoordinator:
         return status
 
     async def _status(self):
-        return self._ingest(await self._call("transfer_status", self._identity_args()))
+        identity = self._identity_args()
+        try:
+            status = await self._call("transfer_status", identity)
+        except AdapterError as exc:
+            # A transport interruption during a known release is recoverable by
+            # one read under the SAME journal lock. Never retry guest ACL errors.
+            data = self._data()
+            release = data.get("operations", {}).get("release")
+            if (self.adapter.channel != "velo" or data["phase"] != "CLEANING" or
+                    exc.code not in ("transport_timeout", "connection_unavailable") or
+                    not exc.retryable or exc.may_have_committed or exc.guest_result is not None or
+                    data.get("adapter_cleanup_pending") or not data.get("publication_receipt") or
+                    not release or "release_status_retry" in data.get("evidence", {})):
+                raise
+            self._evidence("release_status_retry", {
+                **identity, "operation_id": release["operation_id"], "code": exc.code,
+                "sequence": data["io_intent"]["sequence"]})
+            await self._pause()
+            status = await self._call("transfer_status", identity)
+        return self._ingest(status)
 
     async def _pause(self):
         self._check()
@@ -325,6 +344,12 @@ class TransferCoordinator:
             if terminal is None:
                 raise Error("guest_terminal_missing")
             op = terminal["operations"].get(action)
+            if action == "release" and "release_status_retry" in self._data().get("evidence", {}):
+                # A missing or orphaned release may never trigger a resend.
+                worker = status.get("worker")
+                if (op is None or (op["status"] == "IN_PROGRESS" and
+                                   (not worker or worker.get("stopped") is not False))):
+                    raise Error("guest_cleanup_unproven")
             if op is not None:
                 expected = digest_json({"binding": self._data()["binding"], "action": action, "inputs": inputs})
                 if op["input_digest"] != expected:
